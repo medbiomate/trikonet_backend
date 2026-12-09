@@ -57,7 +57,7 @@ export function createWordPressBridge({getConfig=()=>readWordPressConfig()}={}){
    await ctx.writeLocalDb(db,{skipMedia:true});
    if(ctx.afterSave)await ctx.afterSave(existing,job);
    return reply(200,{ok:true,id:job.id,slug:job.slug,publicPath:job.publicPath,status:job.status});
-  }catch(error){return reply(error.code==='ENOENT'?503:400,{error:error.code==='ENOENT'?'Publisher connection is not configured.':error.message||'Unable to sync job.'});}
+  }catch(error){if(error.code==='WP_PUBLISHER_BUSY'){res.setHeader?.('Retry-After','5');return reply(503,{error:error.message});}return reply(error.code==='ENOENT'?503:400,{error:error.code==='ENOENT'?'Publisher connection is not configured.':error.message||'Unable to sync job.'});}
   finally{if(release)await release();}
  };
 }

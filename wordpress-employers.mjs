@@ -27,7 +27,7 @@ export function createWordPressEmployers({getConfig=readWordPressConfig}={}){ret
   if(index>=0)db.employers[index]=record;else db.employers.push(record);
   for(const job of db.jobs||[])if(job.employerSlug===record.slug){job.company=record.title;job.logo=record.logo||'';}
   await ctx.writeLocalDb(db,{skipMedia:true});return reply(200,{ok:true,id:record.id,slug:record.slug,status:record.status});
- }catch(error){return reply(error.code==='ENOENT'?503:400,{error:error.code==='ENOENT'?'Publisher connection is not configured.':error.message});}
+ }catch(error){if(error.code==='WP_PUBLISHER_BUSY'){res.setHeader?.('Retry-After','5');return reply(503,{error:error.message});}return reply(error.code==='ENOENT'?503:400,{error:error.code==='ENOENT'?'Publisher connection is not configured.':error.message});}
  finally{if(release)await release();}
 };}
 export const handleWordPressEmployers=createWordPressEmployers();

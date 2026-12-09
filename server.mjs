@@ -142,9 +142,11 @@ const dbConfig = process.env.TRIKONET_DB_HOST
 
 const wpDb = retryDisconnectedReads(mysql.createPool({
   ...dbConfig,
-  maxIdle: 2,
+  maxIdle: 5,
   queueLimit: 100,
-  idleTimeout: 30_000,
+  // The hosting server's global wait_timeout is 20 seconds. Retire client-idle
+  // connections first, while retaining the full pool between short bursts.
+  idleTimeout: 15_000,
   enableKeepAlive: true,
   keepAliveInitialDelay: 0,
 }));

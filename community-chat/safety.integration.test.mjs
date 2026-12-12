@@ -36,7 +36,7 @@ test('Phase 2 safety on disposable local PostgreSQL and Redis',{skip:!enabled},a
    for(const [text,clean]of [['call 98765 43210','call [phone hidden]'],['abc at gmail dot com','[email hidden]'],['s.3.x','****'],['s e x','****'],['sexxx','****'],['breast cancer screening','breast cancer screening'],['lab assistant','lab assistant'],['class','class'],['sex hormone','sex hormone']]){
     const id=add('filter-'+randomUUID());const [status,data]=await send(id,text);assert.equal(status,201,text);assert.equal(data.message.text,clean,text);assert(!('bodyOriginal'in data.message));
     const stored=await r.message('nursing',data.message.id);assert.equal(stored.bodyOriginal,text);assert.equal(stored.bodyClean,clean);
-    if(clean!==text){assert(data.warning);assert.equal((await r.query('SELECT * FROM medbiomate_api.community_strikes WHERE message_id=$1',[stored.id])).length,1);assert.equal((await r.query('SELECT status FROM medbiomate_api.community_ai_reviews WHERE message_id=$1',[stored.id]))[0].status,'pending')}
+    if(clean!==text){assert(data.warning);assert.equal((await r.query('SELECT * FROM medbiomate_api.community_strikes WHERE message_id=$1',[stored.id])).length,1);assert.equal(stored.reviewPending,true);assert((await r.review('nursing')).some(row=>row.payload.id===stored.id))}
    }
    await admin({action:'word',word:'send fee now',kind:'scam'});const [status,data]=await send(add('scam'),'send fee now');assert.equal(status,201);assert(data.message.hidden);assert(!JSON.stringify(data.message).includes('send fee'));const stored=await r.message('nursing',data.message.id);assert.equal(stored.bodyOriginal,'send fee now');assert.equal(stored.hiddenReason,'Scam review');
   });
@@ -73,27 +73,6 @@ test('Phase 2 safety on disposable local PostgreSQL and Redis',{skip:!enabled},a
   await t.test('bans are checked before Redis quota/slow-mode work',async()=>{
    const id=add('banned');await admin({action:'ban',userId:id,reason:'Synthetic'});const before=await redis.get(slowKey(id));assert.equal((await send(id,'Plain'))[1].error,'muted_or_banned');assert.equal(await redis.get(slowKey(id)),before);
   });
-  await t.test('AI checks are async and durable even when provider is unavailable',async()=>{
-   let release;const pending=new Promise(resolve=>release=resolve);const id=add('async');const asyncService=make({checkAbuse:async()=>pending});
-   const response=await Promise.race([send(id,'call 98765 43210',asyncService),new Promise((_,reject)=>{const timer=setTimeout(()=>reject(Error('AI blocked send')),1000);timer.unref()})]);assert.equal(response[0],201);
-   const mid=response[1].message.id;assert.equal((await r.query('SELECT status FROM medbiomate_api.community_ai_reviews WHERE message_id=$1',[mid]))[0].status,'pending');release(false);
-   for(let i=0;i<100;i++){if((await r.query('SELECT status FROM medbiomate_api.community_ai_reviews WHERE message_id=$1',[mid]))[0].status==='done')break;await new Promise(resolve=>setTimeout(resolve,5))}
-   assert.equal((await r.query('SELECT status FROM medbiomate_api.community_ai_reviews WHERE message_id=$1',[mid]))[0].status,'done');
-   const failure=make({checkAbuse:async()=>{throw Error('Synthetic provider failure')}}),fail=await send(add('ai-failure'),'call 98765 43210',failure);assert.equal(fail[0],201);
-   for(let i=0;i<100;i++){const [row]=await r.query('SELECT * FROM medbiomate_api.community_ai_reviews WHERE message_id=$1',[fail[1].message.id]);if(row.attempts){assert.equal(row.status,'pending');assert(row.next_attempt>Date.now());return}await new Promise(resolve=>setTimeout(resolve,5))}assert.fail('AI failure was not persisted');
-  });
-  await t.test('AI-confirmed abuse hides the saved message and adds a strike without auto-ban',async()=>{
-   const id=add('ai-abuse'),handler=make({checkAbuse:async()=>true});const [status,data]=await send(id,'call 98765 43210',handler);assert.equal(status,201);
-   for(let i=0;i<100;i++){if((await r.query('SELECT status FROM medbiomate_api.community_ai_reviews WHERE message_id=$1',[data.message.id]))[0]?.status==='done')break;await new Promise(resolve=>setTimeout(resolve,5))}
-   assert.equal((await r.message('nursing',data.message.id)).hiddenReason,'AI abuse review');assert.equal((await r.query('SELECT * FROM medbiomate_api.community_strikes WHERE user_id=$1',[id])).length,2);assert.equal(await r.muted(id),undefined);
-  });
-  await t.test('AI candidates are limited to masked content, targeted replies/mentions and reports',async()=>{
-   const id=add('ai-trigger');const [plainStatus,plain]=await send(id,'Ordinary clinical discussion');assert.equal(plainStatus,201);
-   assert.equal((await r.query('SELECT * FROM medbiomate_api.community_ai_reviews WHERE message_id=$1',[plain.message.id])).length,0);
-   const reply=await send(add('ai-reply'),'you can review this answer',service,{replyTo:plain.message.id});assert.equal(reply[0],201);
-   assert.equal((await r.query('SELECT * FROM medbiomate_api.community_ai_reviews WHERE message_id=$1',[reply[1].message.id])).length,1);
-   await call(viewer,'POST',`nursing/${plain.message.id}/report`,{reason:'Synthetic'});assert.equal((await r.query('SELECT * FROM medbiomate_api.community_ai_reviews WHERE message_id=$1',[plain.message.id])).length,1);
-  });
   await t.test('a Trusted report contributes two and a member report closes the threshold',async()=>{
    const [status,data]=await send(add('weighted-author'),'Weighted report fixture');assert.equal(status,201);const trusted=add('trusted-reporter');
    // Trust is recomputed from server-held received votes, never accepted from the client.
@@ -101,16 +80,22 @@ test('Phase 2 safety on disposable local PostgreSQL and Redis',{skip:!enabled},a
    await call(trusted,'POST',`nursing/${data.message.id}/report`);assert.equal((await r.message('nursing',data.message.id)).hidden,false);
    await call(viewer,'POST',`nursing/${data.message.id}/report`);assert.equal((await r.message('nursing',data.message.id)).hidden,true);
   });
-  await t.test('job-feed failure cannot prevent persisted AI moderation retries',async()=>{
-   const [status,data]=await send(add('retry-during-job-failure'),'call 98765 43210');assert.equal(status,201);
-   const handler=make({loadJobs:async()=>{throw Error('Synthetic job outage')},checkAbuse:async()=>false});
-   await handler.sweep();assert.equal((await r.query('SELECT status FROM medbiomate_api.community_ai_reviews WHERE message_id=$1',[data.message.id]))[0].status,'done');
+  await t.test('chat moderation never calls Gemini or creates AI work, even when a classifier is passed',async()=>{
+   let calls=0;const originalFetch=globalThis.fetch;globalThis.fetch=async()=>{calls++;throw Error('External calls forbidden')};
+   try{
+    const handler=make({checkAbuse:async()=>{calls++;return true}});
+    const [status,data]=await send(add('no-ai'),'call 98765 43210',handler);assert.equal(status,201);
+    await send(add('no-ai-reply'),'you can review this answer',handler,{replyTo:data.message.id});
+    await call(viewer,'POST',`nursing/${data.message.id}/report`,{},handler);await handler.sweep();
+    assert.equal(calls,0);assert.equal((await r.query('SELECT * FROM medbiomate_api.community_ai_reviews')).length,0);
+   }finally{globalThis.fetch=originalFetch}
   });
-  await t.test('message and AI review persist atomically or both roll back',async()=>{
-   const id=prefix+'-rollback';
-   // Database trigger injects a review persistence failure after message INSERT.
-   await r.query("CREATE FUNCTION medbiomate_api.fail_review_fixture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'Synthetic queue failure'; END $$");await r.query('CREATE TRIGGER safety_fail_review BEFORE INSERT ON medbiomate_api.community_ai_reviews FOR EACH ROW EXECUTE FUNCTION medbiomate_api.fail_review_fixture()');
-   const message={id,group:'nursing',userId:author,kind:'msg',bodyOriginal:'fixture',bodyClean:'fixture',createdAt:Date.now()};await assert.rejects(r.save(message,{review:true}));assert.equal(await r.message('nursing',id),undefined);await r.query('DROP TRIGGER safety_fail_review ON medbiomate_api.community_ai_reviews');await r.query('DROP FUNCTION medbiomate_api.fail_review_fixture()');
+  await t.test('masked messages remain in manual review until an administrator approves them',async()=>{
+   const [status,data]=await send(add('manual-review'),'call 98765 43210');assert.equal(status,201);
+   assert((await r.review('nursing')).some(row=>row.payload.id===data.message.id));
+   assert.equal((await admin({action:'restore',id:data.message.id}))[0],200);
+   assert(!(await r.review('nursing')).some(row=>row.payload.id===data.message.id));
+   const stored=await r.message('nursing',data.message.id);assert.equal(stored.bodyOriginal,'call 98765 43210');assert.equal(stored.bodyClean,'call [phone hidden]');
   });
  }finally{await redis.quit();await pool.end()}
 });

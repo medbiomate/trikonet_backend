@@ -1,5 +1,6 @@
 {
   "community-chat/service.mjs": "3969e2e8711f6a77f79ae4aae24661bcec9c6396caa5bfa4cc92921d1ad30bfa",
   "community-chat/repository.mjs": "5f53be7d443810b9fde58d7edb563b4fbe2b9ea9f134303f8ce494629a899a1e",
-  "community-chat/limits.mjs": "41ff78b5f7db2e1c37d2b77e843989ab408d125c113637b2898bb5ab3fe078bf"
+  "community-chat/limits.mjs": "41ff78b5f7db2e1c37d2b77e843989ab408d125c113637b2898bb5ab3fe078bf",
+  "community-chat/runtime.mjs": "781eb421da6db7098f7475a86d94cfad6db8fb7ea47e919fbb258c840ce24801"
 }

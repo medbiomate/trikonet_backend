@@ -11,4 +11,4 @@ for(const [name,expected]of Object.entries(base)){
  const bytes=await readFile(join(root,name));payload.files[name]={expected,proposed:createHash('sha256').update(bytes).digest('hex'),base64:bytes.toString('base64')};
 }
 await mkdir(resolve(output),{recursive:true});await writeFile(join(resolve(output),'community-safety-staging.json'),JSON.stringify(payload,null,2)+'\n',{mode:0o600});
-console.log('Prepared three-module staging payload. Review the PR and approve staging deployment before applying it.');
+console.log('Prepared four-module staging payload. Review the PR and approve staging deployment before applying it.');

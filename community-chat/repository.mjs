@@ -34,17 +34,10 @@ export function chatRepository(pool) {
     ORDER BY created_at ${after?'ASC':'DESC'},id ${after?'ASC':'DESC'} LIMIT 50`,[group,Date.now()-90*86400000,before||null,after||null,thread||null]);
    return rows.map(r=>r.payload);
   },
-  async save(message,{review=false}={}){
-   const c=await pool.connect();try{
-    await c.query('BEGIN');
-    await c.query('INSERT INTO medbiomate_api.community_messages(id,group_id,user_id,payload,created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING',[message.id,message.group,message.userId,JSON.stringify(message),message.createdAt]);
-    if(review)await c.query('INSERT INTO medbiomate_api.community_ai_reviews(message_id) VALUES($1) ON CONFLICT DO NOTHING',[message.id]);
-    await c.query('COMMIT');return message;
-   }catch(error){await c.query('ROLLBACK');throw error}finally{c.release()}
-  },
+  async save(message){await q('INSERT INTO medbiomate_api.community_messages(id,group_id,user_id,payload,created_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT(id) DO NOTHING',[message.id,message.group,message.userId,JSON.stringify(message),message.createdAt]);return message},
   async hide(group,id,reason){await q("UPDATE medbiomate_api.community_messages SET payload=payload||jsonb_build_object('hidden',true,'hiddenReason',$3::text,'updatedAt',(extract(epoch from clock_timestamp())*1000)::bigint) WHERE group_id=$1 AND id=$2",[group,id,reason])},
   async report(group,id,user,weight,reason){await q('INSERT INTO medbiomate_api.community_reports(message_id,reporter_id,weight,reason) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING',[id,String(user),weight,reason]);const [r]=await q('SELECT sum(weight)::int weight FROM medbiomate_api.community_reports WHERE message_id=$1 AND NOT resolved',[id]);if(r.weight>=3)await this.hide(group,id,'reports');return r.weight},
-  async review(group){return await q("SELECT payload FROM medbiomate_api.community_messages WHERE group_id=$1 AND (payload->>'hidden'='true' OR id IN(SELECT message_id FROM medbiomate_api.community_reports WHERE NOT resolved) OR id IN(SELECT message_id FROM medbiomate_api.community_ai_reviews WHERE status='pending') OR id IN(SELECT message_id FROM medbiomate_api.community_pin_suggestions WHERE status='pending')) ORDER BY created_at DESC LIMIT 100",[group])},
+  async review(group){return await q("SELECT payload FROM medbiomate_api.community_messages WHERE group_id=$1 AND (payload->>'hidden'='true' OR payload->>'reviewPending'='true' OR id IN(SELECT message_id FROM medbiomate_api.community_reports WHERE NOT resolved) OR id IN(SELECT message_id FROM medbiomate_api.community_ai_reviews WHERE status='pending') OR id IN(SELECT message_id FROM medbiomate_api.community_pin_suggestions WHERE status='pending')) ORDER BY created_at DESC LIMIT 100",[group])},
   async vote({group,message,user,kind,question,now}) {
    const c=await pool.connect();try{
     await c.query('BEGIN');await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',['chat-vote:'+message.userId]);

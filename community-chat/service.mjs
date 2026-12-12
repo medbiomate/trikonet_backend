@@ -2,20 +2,10 @@ import {randomUUID} from 'node:crypto';
 import {filterMessage} from './filter.mjs';
 import {defaults,trust,staff,ageDays,dailyAllowance,publicAuthor,homeCommunity} from './policy.mjs';
 // Extends the deployed community repository; no parallel message storage.
-export function createChatService({repository:r,limits,readUser,loadJobs,verifyAdmin,groups,now=Date.now,checkAbuse,awardPoints,notify,cache,avatarAccess}) {
+export function createChatService({repository:r,limits,readUser,loadJobs,verifyAdmin,groups,now=Date.now,awardPoints,notify,cache,avatarAccess}) {
  const englishMasks=text=>String(text).replaceAll('[നമ്പർ മറച്ചു]','[phone hidden]').replaceAll('[email മറച്ചു]','[email hidden]').replaceAll('[link മറച്ചു]','[link hidden]');
  const invalidate=group=>cache?.del(`chat:latest:${group}`);
  const strike=async(user,group,id,reason)=>{const counts=await r.strike(user,group,id,reason);if(counts.today>=3)await limits.blockQuota(group,user);await cache?.del(`badge:${user}`);await r.touchAuthor(user)};
- const needsAI=(message,reported=false)=>reported||message.masked||!!((message.replyTo||message.mentions?.length)&&/(?:\byou\b|\byour\b|നീ|നിന്റെ)/iu.test(message.bodyOriginal));
- const queueAI=async(message,reported=false)=>{
-  if(!needsAI(message,reported))return false;
-  await r.query("INSERT INTO medbiomate_api.community_ai_reviews(message_id) VALUES($1) ON CONFLICT DO NOTHING",[message.id]);
-  return true;
- };
- const ai=async(message)=>{
-  if(!checkAbuse)return;
-  try{if(await checkAbuse(message.bodyOriginal??message.text??'')){await r.hide(message.group,message.id,'AI abuse review');await strike(message.userId,message.group,message.id,'AI abuse');await invalidate(message.group)}await r.query("UPDATE medbiomate_api.community_ai_reviews SET status='done',failure=null WHERE message_id=$1",[message.id])}catch(e){await r.query("UPDATE medbiomate_api.community_ai_reviews SET attempts=attempts+1,next_attempt=now()+interval '5 minutes',failure=$2 WHERE message_id=$1",[message.id,String(e.message).slice(0,200)]);console.error('Community abuse review deferred:',e.message)}
- };
  const author=async(id,group,viewer)=>{
   const user=await readUser(id)||{id,name:id==='wordpress-admin'?'Medbiomate':'Member'};
   const [privacy,stats,shared]=await Promise.all([r.privacy(id),r.stats(id,group),r.shared(id,viewer)]);
@@ -122,7 +112,7 @@ export function createChatService({repository:r,limits,readUser,loadJobs,verifyA
     case 'mute':case 'ban':if(!body.userId)return[400,{error:'User required.'}];await r.query("INSERT INTO medbiomate_api.community_mutes(user_id,until_at,reason,banned) VALUES($1,now()+interval '7 days',$2,$3) ON CONFLICT(user_id) DO UPDATE SET until_at=excluded.until_at,reason=excluded.reason,banned=excluded.banned",[String(body.userId),String(body.reason||'Admin review').slice(0,500),body.action==='ban']);break;
     case 'licence':if(!['approved','rejected'].includes(body.status)||body.status==='rejected'&&!body.reason)return[400,{error:'Review status and rejection reason required.'}];await r.query('UPDATE medbiomate_api.licence_verifications SET status=$2,reviewed_by=$3,reviewed_at=now(),reason=$4 WHERE id=$1',[body.id,body.status,uid,String(body.reason||'')]);break;
     case 'photo':await r.query('DELETE FROM medbiomate_api.community_photo_reports WHERE user_id=$1',[String(body.userId)]);break;
-    case 'restore':await r.query("UPDATE medbiomate_api.community_messages SET payload=payload||'{\"hidden\":false}'::jsonb||jsonb_build_object('updatedAt',(extract(epoch from clock_timestamp())*1000)::bigint) WHERE group_id=$1 AND id=$2",[groupId,body.id]);await r.query('UPDATE medbiomate_api.community_reports SET resolved=true WHERE message_id=$1',[body.id]);await r.query("UPDATE medbiomate_api.community_ai_reviews SET status='done',failure='Admin approved' WHERE message_id=$1",[body.id]);break;
+    case 'restore':await r.query("UPDATE medbiomate_api.community_messages SET payload=payload||'{\"hidden\":false,\"reviewPending\":false}'::jsonb||jsonb_build_object('updatedAt',(extract(epoch from clock_timestamp())*1000)::bigint) WHERE group_id=$1 AND id=$2",[groupId,body.id]);await r.query('UPDATE medbiomate_api.community_reports SET resolved=true WHERE message_id=$1',[body.id]);await r.query("UPDATE medbiomate_api.community_ai_reviews SET status='done',failure='Admin approved' WHERE message_id=$1",[body.id]);break;
     case 'pin':await r.query("UPDATE medbiomate_api.community_messages SET payload=payload||'{\"pinned\":true}'::jsonb||jsonb_build_object('updatedAt',(extract(epoch from clock_timestamp())*1000)::bigint) WHERE group_id=$1 AND id=$2",[groupId,body.id]);await r.query("UPDATE medbiomate_api.community_pin_suggestions SET status='approved' WHERE message_id=$1",[body.id]);break;
     case 'dismiss-pin':await r.query("UPDATE medbiomate_api.community_pin_suggestions SET status='dismissed' WHERE message_id=$1",[body.id]);break;
     case 'hide':await r.hide(groupId,body.id,'Admin review');break;
@@ -178,7 +168,7 @@ export function createChatService({repository:r,limits,readUser,loadJobs,verifyA
   if(id&&action&&req.method==='POST'){
    const message=await r.message(groupId,id);if(!message||message.hidden)return[404,{error:'Message unavailable.'}];
    if(action==='report'){
-    await r.report(groupId,id,uid,level==='trusted'?2:1,String(body.reason||'Reported').slice(0,500));await invalidate(groupId);await queueAI(message,true);void ai(message).catch(e=>console.error('Community AI queue:',e.message));return[200,{reported:true}];
+    await r.report(groupId,id,uid,level==='trusted'?2:1,String(body.reason||'Reported').slice(0,500));await invalidate(groupId);return[200,{reported:true}];
    }
    if(action==='suggest-pin'&&level==='mentor'){await r.query('INSERT INTO medbiomate_api.community_pin_suggestions(message_id,proposer_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[id,uid]);return[200,{suggested:true}]}
    if(action==='hide'&&['mentor','moderator','admin'].includes(level)){await r.hide(groupId,id,'Mentor review');await invalidate(groupId);return[200,{hidden:true}]}
@@ -202,9 +192,9 @@ export function createChatService({repository:r,limits,readUser,loadJobs,verifyA
   if(body.threadRoot&&body.threadRoot!==threadRoot)return[400,{error:'Invalid thread.'}];
   if(threadRoot){const root=await r.message(groupId,threadRoot),jobs=await loadJobs(),job=jobs.find(j=>String(j.id)===String(root?.jobId));if(!root||root.hidden||!job||!['publish','published','active',''].includes(String(job.status||''))||Date.parse(job.expiresAt||job.expiryDate||'9999-01-01')<=now())return[403,{error:'Job thread closed.'}]}
   const refusal=await limits.consume(groupId,uid,config,dailyAllowance(user,level,groupId,config),staff(level));if(refusal){const {status,...value}=refusal;return[status,value]}
-  const message={id:randomUUID(),group:groupId,userId:uid,kind,bodyOriginal:body.text,bodyClean:filtered.clean,masked:filtered.masked,hidden:filtered.hidden,hiddenReason:filtered.hidden?'Scam review':null,mentions:Array.isArray(body.mentions)?body.mentions.slice(0,10).map(String):[],replyTo:parent?.id||null,threadRoot,createdAt:now()};
-  await r.save(message,{review:needsAI(message)});if(filtered.masked||filtered.hidden)await strike(uid,groupId,message.id,filtered.hidden?'Scam phrase':'Masked content');await r.join(groupId,uid);await invalidate(groupId);
-  if(needsAI(message))void ai(message).catch(e=>console.error('Community AI queue:',e.message));if(parent&&parent.userId!==uid&&notify)void notify({userId:parent.userId,kind:'community_reply',communityId:groupId,messageId:message.id}).catch(e=>console.error('Community reply queue:',e.message));
+  const message={id:randomUUID(),group:groupId,userId:uid,kind,bodyOriginal:body.text,bodyClean:filtered.clean,masked:filtered.masked,reviewPending:filtered.masked||filtered.hidden,hidden:filtered.hidden,hiddenReason:filtered.hidden?'Scam review':null,mentions:Array.isArray(body.mentions)?body.mentions.slice(0,10).map(String):[],replyTo:parent?.id||null,threadRoot,createdAt:now()};
+  await r.save(message);if(filtered.masked||filtered.hidden)await strike(uid,groupId,message.id,filtered.hidden?'Scam phrase':'Masked content');await r.join(groupId,uid);await invalidate(groupId);
+  if(parent&&parent.userId!==uid&&notify)void notify({userId:parent.userId,kind:'community_reply',communityId:groupId,messageId:message.id}).catch(e=>console.error('Community reply queue:',e.message));
   if(notify&&Array.isArray(body.mentions))for(const target of [...new Set(body.mentions.map(String))].slice(0,10)){
    if(target===uid||target===parent?.userId)continue;
    const mentioned=await readUser(target);
@@ -215,10 +205,7 @@ export function createChatService({repository:r,limits,readUser,loadJobs,verifyA
   return[201,{message:await expose(message,uid,admin),quota:await quota(),...(filtered.masked?{warning:'Inappropriate language and contact details are not allowed.'}:{})}];
  };
  handler.sweep=async()=>{
-  // Job feed outages must not starve moderation retries.
-  try{await syncJobs()}catch(error){console.error('Community job sync:',error.message)}
-  const pending=await r.query("SELECT m.payload FROM medbiomate_api.community_ai_reviews a JOIN medbiomate_api.community_messages m ON m.id=a.message_id WHERE a.status='pending' AND a.next_attempt<=now() ORDER BY a.next_attempt LIMIT 20");
-  for(const row of pending)await ai(row.payload);
+  await syncJobs();
  };
  handler.nightly=async()=>{
   const members=await r.query('SELECT community_id,user_id FROM medbiomate_api.community_members');

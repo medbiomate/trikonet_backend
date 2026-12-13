@@ -1,0 +1,5 @@
+--- a/server.mjs
++++ b/server.mjs
+@@ -1197 +1197 @@
+-  if(req.method!=='OPTIONS' && /^\/api\/(auth|candidate|resumes|company-reviews|mobile|communities)(\/|$)/.test(path)){
++  if(req.method!=='OPTIONS' && /^\/api\/(auth|candidate|resumes|company-reviews|mobile|communities|walk-in-jobs)(\/|$)/.test(path)){

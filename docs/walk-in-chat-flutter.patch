@@ -1,0 +1,601 @@
+--- a/lib/ui/walk_in_chat.dart
++++ b/lib/ui/walk_in_chat.dart
+@@ -3 +2,0 @@
+-import 'package:dio/dio.dart';
+@@ -6,0 +6 @@
++import '../data/api.dart';
+@@ -8,0 +9,36 @@
++import 'community/community_ui.dart';
++
++/// Opens only this interview's conversation. The details page never reads chat.
++class WalkInChatEntry extends StatelessWidget {
++  const WalkInChatEntry({super.key, required this.job, required this.account});
++  final Job job;
++  final AccountStore account;
++
++  @override
++  Widget build(BuildContext context) => Panel(
++    child: Column(
++      crossAxisAlignment: CrossAxisAlignment.start,
++      children: [
++        const Text(
++          'Interview chat',
++          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
++        ),
++        const SizedBox(height: 12),
++        TextField(
++          readOnly: true,
++          showCursor: false,
++          enableInteractiveSelection: false,
++          onTap: () => Navigator.of(context).push(
++            MaterialPageRoute<void>(
++              builder: (_) => WalkInChat(job: job, account: account),
++            ),
++          ),
++          decoration: const InputDecoration(
++            hintText: 'Write a message…',
++            border: OutlineInputBorder(),
++          ),
++        ),
++      ],
++    ),
++  );
++}
+@@ -24 +60 @@
+-  int generation = 0;
++  int generation = 0, messageRevision = 0;
+@@ -37,0 +74,19 @@
++  }
++
++  @override
++  void didUpdateWidget(covariant WalkInChat oldWidget) {
++    super.didUpdateWidget(oldWidget);
++    if (oldWidget.account != widget.account) {
++      oldWidget.account.removeListener(accountChanged);
++      widget.account.addListener(accountChanged);
++    }
++    if (oldWidget.job.id != widget.job.id ||
++        oldWidget.account != widget.account) {
++      owner = widget.account.owner;
++      generation++;
++      messages = [];
++      input.clear();
++      loading = sending = false;
++      error = null;
++      unawaited(refresh());
++    }
+@@ -59,3 +114,2 @@
+-  String failure(Object e) => e is DioException && e.response?.data is Map
+-      ? '${(e.response!.data as Map)['error'] ?? 'Chat unavailable. Please retry.'}'
+-      : 'Chat unavailable. Please retry.';
++  String failure(Object e) =>
++      e is ApiFailure ? e.message : 'Chat unavailable. Please retry.';
+@@ -68 +122 @@
+-    final current = generation;
++    final current = generation, revision = messageRevision;
+@@ -72 +126,2 @@
+-      if (!mounted || current != generation) return;
++      if (!mounted || current != generation || revision != messageRevision)
++        return;
+@@ -100,0 +156 @@
++        messageRevision++;
+@@ -104 +160 @@
+-        input.clear();
++        if (input.text.trim() == text) input.clear();
+@@ -123 +179,4 @@
+-      setState(() => messages.removeWhere((m) => m['id'] == message['id']));
++      setState(() {
++        messageRevision++;
++        messages.removeWhere((m) => m['id'] == message['id']);
++      });
+@@ -140,8 +199,11 @@
+-  @override
+-  Widget build(BuildContext context) => Panel(
+-    child: Column(
+-      crossAxisAlignment: CrossAxisAlignment.start,
+-      children: [
+-        const Text(
+-          'Interview chat',
+-          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
++  void actions(Map message) {
++    if (message['mine'] != true) return;
++    showModalBottomSheet<void>(
++      context: context,
++      builder: (sheet) => SafeArea(
++        child: ListTile(
++          title: const Text('Delete message'),
++          onTap: () {
++            Navigator.pop(sheet);
++            unawaited(remove(message));
++          },
+@@ -149,4 +211,21 @@
+-        const SizedBox(height: 8),
+-        Text(
+-          'Going to this interview? Connect with others attending.',
+-          style: TextStyle(fontSize: 12, color: muted(context)),
++      ),
++    );
++  }
++
++  Widget messageTile(int index) {
++    final message = messages[index];
++    final name = '${message['name'] ?? 'Member'}';
++    final previous = index > 0 ? messages[index - 1] : null;
++    final createdAt = (message['createdAt'] as num).toInt();
++    final sameSender =
++        previous != null &&
++        previous['name'] == message['name'] &&
++        previous['mine'] == message['mine'] &&
++        (createdAt - (previous['createdAt'] as num)).abs() < 300000;
++    return CommunityMessageTile(
++      key: ValueKey('interview-message-${message['id']}'),
++      author: CommunityAuthor(id: 'walk-in:$name', name: name, jobTitle: ''),
++      text: '${message['text'] ?? ''}',
++      time: MaterialLocalizations.of(context).formatTimeOfDay(
++        TimeOfDay.fromDateTime(
++          DateTime.fromMillisecondsSinceEpoch(createdAt).toLocal(),
+@@ -154,9 +233,21 @@
+-        const SizedBox(height: 16),
+-        if (owner == null)
+-          const Text('Sign in to join the interview chat.')
+-        else ...[
+-          if (loading && messages.isEmpty) const LinearProgressIndicator(),
+-          if (!loading && messages.isEmpty && error == null)
+-            const Padding(
+-              padding: EdgeInsets.symmetric(vertical: 16),
+-              child: Text('No messages yet. Start the conversation.'),
++      ),
++      isMine: message['mine'] == true,
++      showHeader: !sameSender,
++      onLongPress: message['mine'] == true ? () => actions(message) : null,
++    );
++  }
++
++  @override
++  Widget build(BuildContext context) => Scaffold(
++    body: SafeArea(
++      child: Column(
++        crossAxisAlignment: CrossAxisAlignment.stretch,
++        children: [
++          PageHeader('Interview chat', onBack: () => Navigator.pop(context)),
++          Padding(
++            padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
++            child: Text(
++              widget.job.role,
++              maxLines: 2,
++              overflow: TextOverflow.ellipsis,
++              style: TextStyle(fontSize: 12, color: muted(context)),
+@@ -164,41 +255,16 @@
+-          if (messages.isNotEmpty)
+-            SizedBox(
+-              height: 240,
+-              child: ListView.builder(
+-                controller: scroll,
+-                itemCount: messages.length,
+-                itemBuilder: (context, index) {
+-                  final m = messages[index];
+-                  final time = DateTime.fromMillisecondsSinceEpoch(
+-                    (m['createdAt'] as num).toInt(),
+-                  ).toLocal();
+-                  return Padding(
+-                    padding: const EdgeInsets.only(bottom: 12),
+-                    child: Column(
+-                      crossAxisAlignment: CrossAxisAlignment.start,
+-                      children: [
+-                        Row(
+-                          children: [
+-                            Expanded(
+-                              child: Text(
+-                                '${m['mine'] == true ? 'You' : m['name']} · ${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(time))}',
+-                                style: TextStyle(
+-                                  fontSize: 11,
+-                                  color: muted(context),
+-                                ),
+-                              ),
+-                            ),
+-                            if (m['mine'] == true)
+-                              SizedBox(
+-                                height: 44,
+-                                width: 44,
+-                                child: IconButton(
+-                                  tooltip: 'Delete message',
+-                                  onPressed: () => remove(m),
+-                                  icon: const Icon(
+-                                    Icons.delete_outline,
+-                                    size: 18,
+-                                  ),
+-                                ),
+-                              ),
+-                          ],
++          ),
++          if (owner == null)
++            const Expanded(
++              child: Center(child: Text('Sign in to join the interview chat.')),
++            )
++          else ...[
++            if (loading && messages.isEmpty) const LinearProgressIndicator(),
++            Expanded(
++              child: messages.isEmpty
++                  ? Center(
++                      child: Padding(
++                        padding: const EdgeInsets.all(20),
++                        child: Text(
++                          error == null && !loading
++                              ? 'No messages yet. Start the conversation.'
++                              : '',
+@@ -206,3 +272,23 @@
+-                        Text(
+-                          '${m['text']}',
+-                          style: const TextStyle(fontSize: 14, height: 1.4),
++                      ),
++                    )
++                  : ListView.builder(
++                      controller: scroll,
++                      padding: const EdgeInsets.symmetric(
++                        horizontal: 16,
++                        vertical: 12,
++                      ),
++                      itemCount: messages.length,
++                      itemBuilder: (_, index) => messageTile(index),
++                    ),
++            ),
++            if (error != null)
++              Padding(
++                padding: const EdgeInsets.symmetric(horizontal: 16),
++                child: Row(
++                  children: [
++                    Expanded(
++                      child: Text(
++                        error!,
++                        style: TextStyle(
++                          color: Theme.of(context).colorScheme.error,
++                          fontSize: 12,
+@@ -210 +296 @@
+-                      ],
++                      ),
+@@ -212,2 +298,29 @@
+-                  );
+-                },
++                    TextButton(onPressed: refresh, child: const Text('Retry')),
++                  ],
++                ),
++              ),
++            Padding(
++              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
++              child: Row(
++                crossAxisAlignment: CrossAxisAlignment.end,
++                children: [
++                  Expanded(
++                    child: TextField(
++                      controller: input,
++                      enabled: !sending,
++                      minLines: 1,
++                      maxLines: 4,
++                      maxLength: 2000,
++                      decoration: const InputDecoration(
++                        hintText: 'Write a message…',
++                        counterText: '',
++                        border: OutlineInputBorder(),
++                      ),
++                    ),
++                  ),
++                  const SizedBox(width: 8),
++                  TextButton(
++                    onPressed: sending ? null : send,
++                    child: Text(sending ? 'Sending…' : 'Send'),
++                  ),
++                ],
+@@ -216,51 +329 @@
+-          if (error != null)
+-            Row(
+-              children: [
+-                Expanded(
+-                  child: Text(
+-                    error!,
+-                    style: TextStyle(
+-                      color: Theme.of(context).colorScheme.error,
+-                      fontSize: 12,
+-                    ),
+-                  ),
+-                ),
+-                TextButton(onPressed: refresh, child: const Text('Retry')),
+-              ],
+-            ),
+-          const SizedBox(height: 8),
+-          Row(
+-            crossAxisAlignment: CrossAxisAlignment.end,
+-            children: [
+-              Expanded(
+-                child: TextField(
+-                  controller: input,
+-                  enabled: !sending,
+-                  minLines: 1,
+-                  maxLines: 3,
+-                  maxLength: 2000,
+-                  decoration: const InputDecoration(
+-                    hintText: 'Write a message…',
+-                    counterText: '',
+-                    border: OutlineInputBorder(),
+-                  ),
+-                ),
+-              ),
+-              const SizedBox(width: 8),
+-              SizedBox(
+-                height: 48,
+-                width: 48,
+-                child: IconButton.filled(
+-                  tooltip: 'Send message',
+-                  onPressed: sending ? null : send,
+-                  icon: sending
+-                      ? const SizedBox(
+-                          height: 18,
+-                          width: 18,
+-                          child: CircularProgressIndicator(strokeWidth: 2),
+-                        )
+-                      : const Icon(Icons.send_rounded, size: 20),
+-                ),
+-              ),
+-            ],
+-          ),
++          ],
+@@ -268 +331 @@
+-      ],
++      ),
+--- a/lib/ui/walk_in_alerts.dart
++++ b/lib/ui/walk_in_alerts.dart
+@@ -964 +964 @@
+-                    WalkInChat(job: job, account: account!),
++                    WalkInChatEntry(job: job, account: account!),
+--- a/test/walk_in_chat_test.dart
++++ b/test/walk_in_chat_test.dart
+@@ -0,0 +1,2 @@
++import 'dart:async';
++
+@@ -8,0 +11 @@
++import 'package:medbiomate_flutter/ui/community/community_ui.dart';
+@@ -12,0 +16,2 @@
++  Object? failure;
++  Future<dynamic> Function(String, String, dynamic)? handle;
+@@ -20,0 +26,2 @@
++    if (failure != null) throw failure!;
++    if (handle != null) return handle!(path, method, data);
+@@ -34,0 +42,4 @@
++AccountStore signedIn(ChatApi api) =>
++    AccountStore(api, const FlutterSecureStorage())..owner = 'member';
++Job interview(int id) => Job.fromRecord({'id': id, 'title': 'Interview $id'});
++
+@@ -36 +47,151 @@
+-  testWidgets('walk-in chat sends to this interview and clears after logout', (
++  testWidgets(
++    'details entry makes no chat calls until tapped and opens only this interview full screen',
++    (tester) async {
++      final api = ChatApi();
++      final actual = signedIn(api);
++      await tester.pumpWidget(
++        MaterialApp(
++          home: Scaffold(
++            body: Column(
++              children: [
++                const Text('Interview details'),
++                WalkInChatEntry(job: interview(42), account: actual),
++              ],
++            ),
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++      expect(api.calls, isEmpty);
++      await tester.tap(find.byType(TextField));
++      await tester.pumpAndSettle();
++      expect(api.calls, ['GET /walk-in-jobs/42/messages']);
++      expect(find.text('Interview 42'), findsOneWidget);
++      expect(find.byType(WalkInChat), findsOneWidget);
++      await tester.pageBack();
++      await tester.pumpAndSettle();
++      final count = api.calls.length;
++      await tester.pump(const Duration(seconds: 11));
++      expect(api.calls.length, count);
++      expect(find.text('Interview details'), findsOneWidget);
++      await tester.pumpWidget(const SizedBox());
++      actual.dispose();
++    },
++  );
++
++  testWidgets(
++    'walk-in chat reuses normal message tiles, sends to its interview and clears after logout',
++    (tester) async {
++      final api = ChatApi();
++      final actual = signedIn(api);
++      await tester.pumpWidget(
++        MaterialApp(
++          home: WalkInChat(job: interview(42), account: actual),
++        ),
++      );
++      await tester.pumpAndSettle();
++      expect(api.calls, ['GET /walk-in-jobs/42/messages']);
++      await tester.enterText(find.byType(TextField), 'Anyone going tomorrow?');
++      await tester.tap(find.text('Send'));
++      await tester.pumpAndSettle();
++      expect(find.text('Anyone going tomorrow?'), findsOneWidget);
++      expect(find.byType(CommunityMessageTile), findsOneWidget);
++      expect(api.calls.last, 'POST /walk-in-jobs/42/messages');
++      actual.owner = null;
++      actual.notifyListeners();
++      await tester.pumpAndSettle();
++      expect(find.text('Anyone going tomorrow?'), findsNothing);
++      expect(find.text('Sign in to join the interview chat.'), findsOneWidget);
++      expect(tester.takeException(), isNull);
++      await tester.pumpWidget(const SizedBox());
++      actual.dispose();
++    },
++  );
++
++  testWidgets(
++    'API errors show the real cause and retry works; failed sends retain the draft',
++    (tester) async {
++      final api = ChatApi()
++        ..failure = const ApiFailure(
++          401,
++          'Your session has expired. Please sign in again.',
++        );
++      final account = signedIn(api);
++      await tester.pumpWidget(
++        MaterialApp(
++          home: WalkInChat(job: interview(42), account: account),
++        ),
++      );
++      await tester.pumpAndSettle();
++      expect(
++        find.text('Your session has expired. Please sign in again.'),
++        findsOneWidget,
++      );
++      api.failure = null;
++      await tester.tap(find.text('Retry'));
++      await tester.pumpAndSettle();
++      expect(
++        find.text('Your session has expired. Please sign in again.'),
++        findsNothing,
++      );
++      api.failure = const ApiFailure(
++        429,
++        'Please wait a few seconds before sending again.',
++      );
++      await tester.enterText(find.byType(TextField), 'Keep my draft');
++      await tester.tap(find.text('Send'));
++      await tester.pumpAndSettle();
++      expect(
++        find.text('Please wait a few seconds before sending again.'),
++        findsOneWidget,
++      );
++      expect(
++        tester.widget<TextField>(find.byType(TextField)).controller!.text,
++        'Keep my draft',
++      );
++      expect(find.byType(CommunityMessageTile), findsNothing);
++      await tester.pumpWidget(const SizedBox());
++      account.dispose();
++    },
++  );
++
++  testWidgets(
++    'switching interview discards late data and draft from the previous interview',
++    (tester) async {
++      final late = Completer<dynamic>();
++      final api = ChatApi()
++        ..handle = (path, method, data) async =>
++            path.contains('/42/') ? late.future : {'messages': <Map>[]};
++      final account = signedIn(api);
++      Widget screen(int id) => MaterialApp(
++        home: WalkInChat(job: interview(id), account: account),
++      );
++      await tester.pumpWidget(screen(42));
++      await tester.pump();
++      await tester.enterText(find.byType(TextField), 'Interview 42 draft');
++      await tester.pumpWidget(screen(43));
++      await tester.pumpAndSettle();
++      late.complete({
++        'messages': [
++          {
++            'id': 'old',
++            'name': 'Previous',
++            'text': 'Private to 42',
++            'createdAt': 1000,
++          },
++        ],
++      });
++      await tester.pumpAndSettle();
++      expect(find.text('Private to 42'), findsNothing);
++      expect(find.text('Interview 43'), findsOneWidget);
++      expect(
++        tester.widget<TextField>(find.byType(TextField)).controller!.text,
++        isEmpty,
++      );
++      expect(api.calls.last, 'GET /walk-in-jobs/43/messages');
++      await tester.pumpWidget(const SizedBox());
++      account.dispose();
++    },
++  );
++
++  testWidgets('an older refresh cannot overwrite a just-acknowledged message', (
+@@ -38,0 +200,2 @@
++    final late = Completer<dynamic>();
++    var gets = 0;
+@@ -40,2 +203,16 @@
+-    final account = AccountStore(api, const FlutterSecureStorage())
+-      ..owner = 'member';
++    final account = signedIn(api);
++    api.handle = (path, method, data) async {
++      if (method == 'GET') {
++        gets++;
++        return gets == 1 ? {'messages': <Map>[]} : late.future;
++      }
++      return {
++        'message': {
++          'id': 'sent',
++          'name': 'Member',
++          'text': data['text'],
++          'createdAt': 1000,
++          'mine': true,
++        },
++      };
++    };
+@@ -44,8 +221 @@
+-        home: Scaffold(
+-          body: SingleChildScrollView(
+-            child: WalkInChat(
+-              job: Job.fromRecord({'id': 42, 'title': 'Nurse'}),
+-              account: account,
+-            ),
+-          ),
+-        ),
++        home: WalkInChat(job: interview(42), account: account),
+@@ -55,3 +225,5 @@
+-    expect(api.calls, ['GET /walk-in-jobs/42/messages']);
+-    await tester.enterText(find.byType(TextField), 'Anyone going tomorrow?');
+-    await tester.tap(find.byTooltip('Send message'));
++    await tester.pump(const Duration(seconds: 10));
++    await tester.enterText(find.byType(TextField), 'Acknowledged message');
++    await tester.tap(find.text('Send'));
++    await tester.pump();
++    late.complete({'messages': <Map>[]});
+@@ -59,9 +231 @@
+-    expect(find.text('Anyone going tomorrow?'), findsOneWidget);
+-    expect(api.calls.last, 'POST /walk-in-jobs/42/messages');
+-    account.owner = null;
+-    // AccountStore notifies listeners when the signed-in owner changes.
+-    account.notifyListeners();
+-    await tester.pumpAndSettle();
+-    expect(find.text('Anyone going tomorrow?'), findsNothing);
+-    expect(find.text('Sign in to join the interview chat.'), findsOneWidget);
+-    expect(tester.takeException(), isNull);
++    expect(find.text('Acknowledged message'), findsOneWidget);
+@@ -68,0 +233 @@
++    account.dispose();
+@@ -69,0 +235,27 @@
++
++  testWidgets(
++    'normal interview chat fits a narrow phone with the keyboard visible',
++    (tester) async {
++      await tester.binding.setSurfaceSize(const Size(320, 640));
++      addTearDown(() => tester.binding.setSurfaceSize(null));
++      final api = ChatApi();
++      final actual = signedIn(api);
++      await tester.pumpWidget(
++        MaterialApp(
++          builder: (_, child) => MediaQuery(
++            data: const MediaQueryData(
++              size: Size(320, 640),
++              viewInsets: EdgeInsets.only(bottom: 280),
++            ),
++            child: child!,
++          ),
++          home: WalkInChat(job: interview(42), account: actual),
++        ),
++      );
++      await tester.pumpAndSettle();
++      expect(tester.takeException(), isNull);
++      expect(find.text('Send'), findsOneWidget);
++      await tester.pumpWidget(const SizedBox());
++      actual.dispose();
++    },
++  );

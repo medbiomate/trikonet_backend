@@ -1,0 +1,10 @@
+{
+  "staging": {
+    "expected": "bb2b94d07287c939930008d9345aba286e4b104102f13af56455305981890f91",
+    "proposed": "994905330531a3ae3efc3506999cceab947d6abacb82d04348f7c91e14e19923"
+  },
+  "production": {
+    "expected": "e2ca75f46814f9f317de3dc79b5deb0e625f5a3d8d975256f88865b608bd7cf8",
+    "proposed": "7f43b333248ba69ff6d60505632f3ea4023a179a5a68c61c579832d4e4a5c237"
+  }
+}

@@ -1,0 +1,176 @@
+--- a/lib/ui/communities_screen.dart
++++ b/lib/ui/communities_screen.dart
+@@ -211,0 +212,25 @@
++      // Reuse stored explicit consent and synchronize server membership across devices.
++      try {
++        final remote =
++            await widget.account.api.request('/communities/membership') as Map;
++        if (!mounted || owner != account) return;
++        if (remote['groups'] is List) {
++          final serverGroups = (remote['groups'] as List)
++              .whereType<String>()
++              .toSet();
++          for (final id in joined.difference(serverGroups)) {
++            if (!communityGroups.any((g) => g.$1 == id)) continue;
++            await widget.account.api.request(
++              '/communities/$id/join',
++              method: 'POST',
++              data: {'consent': true},
++            );
++            if (!mounted || owner != account) return;
++          }
++          joined.addAll(serverGroups);
++          await membership.save(account, joined);
++        }
++      } on ApiFailure {
++        // Offline/legacy reads retain this device's previously granted consent.
++        // Unjoined groups still require an acknowledged explicit Join.
++      }
+@@ -237 +262,10 @@
+-      await widget.account.api.request('/communities/$id/messages');
++      try {
++        await widget.account.api.request(
++          '/communities/$id/join',
++          method: 'POST',
++          data: {'consent': true},
++        );
++      } on ApiFailure catch (failure) {
++        if (failure.status != 404 && failure.status != 405) rethrow;
++        await widget.account.api.request('/communities/$id/messages');
++      }
+@@ -388 +422 @@
+-    if (_blockedLanguage.hasMatch(text)) {
++    if (quota['quotaEnabled'] is! bool && _blockedLanguage.hasMatch(text)) {
+--- a/lib/data/community_membership.dart
++++ b/lib/data/community_membership.dart
+@@ -5,3 +5,3 @@
+-/// Explicit join consent on this device, isolated by signed-in account.
+-/// The existing messages endpoint creates server membership; call it only after
+-/// a user presses Join, never while discovering unjoined communities.
++/// Stored explicit consent, isolated by signed-in account.
++/// The screen synchronizes it with the explicit server join API; feed reads
++/// never create membership on the enhanced backend.
+--- a/test/communities_test.dart
++++ b/test/communities_test.dart
+@@ -116,0 +117,6 @@
++        if (o.path.endsWith('/membership')) {
++          h.resolve(
++            Response(requestOptions: o, statusCode: 200, data: {'groups': []}),
++          );
++          return;
++        }
+@@ -158,0 +165,6 @@
++        if (o.path.endsWith('/membership')) {
++          h.resolve(
++            Response(requestOptions: o, statusCode: 200, data: {'groups': []}),
++          );
++          return;
++        }
+@@ -191,0 +204,6 @@
++        if (o.path.endsWith('/membership')) {
++          h.resolve(
++            Response(requestOptions: o, statusCode: 200, data: {'groups': []}),
++          );
++          return;
++        }
+@@ -299,0 +318,100 @@
++  testWidgets(
++    'Server membership restores consent on another device without joining',
++    (tester) async {
++      FlutterSecureStorage.setMockInitialValues({});
++      final joins = <RequestOptions>[];
++      final account = accountFor((o, h) {
++        if (o.method == 'POST') joins.add(o);
++        h.resolve(
++          Response(
++            requestOptions: o,
++            statusCode: 200,
++            data: o.path.endsWith('/membership')
++                ? {
++                    'groups': ['nursing'],
++                  }
++                : {
++                    'messages': [],
++                    'quota': {'quotaEnabled': false},
++                  },
++          ),
++        );
++      });
++      await tester.pumpWidget(
++        MaterialApp(
++          home: CommunitiesScreen(
++            account: account,
++            initialGroup: 'nursing',
++            openJob: (_) {},
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++      expect(find.text('Join community'), findsNothing);
++      expect(joins, isEmpty);
++      expect(await CommunityMembership(account.storage).load('member'), {
++        'nursing',
++      });
++      await tester.pumpWidget(const SizedBox());
++      account.dispose();
++    },
++  );
++
++  testWidgets(
++    'Enhanced chat sends blocked terms to server for masking and strikes',
++    (tester) async {
++      FlutterSecureStorage.setMockInitialValues({});
++      final posts = <RequestOptions>[];
++      final account = accountFor((o, h) {
++        if (o.method == 'POST') posts.add(o);
++        final data = o.path.endsWith('/membership')
++            ? {
++                'groups': ['nursing'],
++              }
++            : o.method == 'POST'
++            ? {
++                'message': {'id': 'masked', 'text': '****', 'createdAt': 1},
++                'warning': 'Inappropriate language and contact details are not allowed.',
++              }
++            : {
++                'messages': [],
++                'quota': {'quotaEnabled': false},
++              };
++        h.resolve(
++          Response(
++            requestOptions: o,
++            statusCode: o.method == 'POST' ? 201 : 200,
++            data: data,
++          ),
++        );
++      });
++      await tester.pumpWidget(
++        MaterialApp(
++          home: CommunitiesScreen(
++            account: account,
++            initialGroup: 'nursing',
++            openJob: (_) {},
++          ),
++        ),
++      );
++      await tester.pumpAndSettle();
++      await tester.enterText(find.byType(TextField), 's.3.x');
++      await tester.tap(find.byTooltip('Send message'));
++      await tester.pumpAndSettle();
++      expect(posts, hasLength(1));
++      expect(posts.single.data['text'], 's.3.x');
++      expect(
++        find.text(
++          'Inappropriate language and contact details are not allowed.',
++        ),
++        findsOneWidget,
++      );
++      expect(
++        tester.widget<TextField>(find.byType(TextField)).controller!.text,
++        isEmpty,
++      );
++      await tester.pumpWidget(const SizedBox());
++      account.dispose();
++    },
++  );
++

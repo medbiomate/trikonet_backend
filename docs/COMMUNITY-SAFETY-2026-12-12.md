@@ -1,6 +1,6 @@
 # Community safety — phase 2, 12 December 2026
 
-Extends the existing community implementation from the website workspace and isolated staging service. No second chat store or UI was built. The [audit PR](https://github.com/medbiomate/trikonet_backend/pull/1) established that production still uses the legacy service; this change has not been deployed.
+Extends the existing community implementation from the website workspace and isolated staging service. No second chat store or UI was built. The [audit PR](https://github.com/medbiomate/trikonet_backend/pull/1) established that production still uses the legacy service; the Gemini-free safety release is now deployed to isolated staging following owner authorization. Full community V2 is not deployed to production.
 
 ## Behavior added or corrected
 
@@ -16,7 +16,7 @@ The GitHub backend baseline did not contain the deployed community files or the 
 
 The actual proposed staging delta is only four pre-existing files: `community-chat/service.mjs`, `repository.mjs`, `limits.mjs` and `runtime.mjs`. `community-safety-staging.patch` shows that delta against the audited staging bytes. `community-safety-staging-base.json` records their expected SHA-256 hashes. The full reused migration is included for local reproducibility; it must **not** be rerun as part of this four-file staging rollout. It includes earlier feature tables and historical-job handling outside this phase.
 
-The Flutter app has no Git repository. Its exact four-file companion change, including regressions, is in `community-safety-flutter.patch`; `community-safety-flutter-base.json` records the original hashes. It is already applied locally. Both backend and Flutter patches were applied to fresh copies of their expected originals and the full resulting bytes matched the proposed files. The local backend's source files were also updated from a verified recovery copy; all other existing local work is preserved.
+The Flutter app has no Git repository. Its exact three-file companion change, including regressions, is in `community-safety-flutter.patch`; `community-safety-flutter-base.json` records the original hashes. It is already applied locally. Both backend and Flutter patches were applied to fresh copies of their expected originals and the full resulting bytes matched the proposed files. The local backend's source files were also updated from a verified recovery copy; all other existing local work is preserved.
 
 ## Validation
 
@@ -34,9 +34,11 @@ Logs are local in the website workspace `tmp/community-safety-20261212/`: `commu
 
 ## Review and staging rollout
 
-The handoff requires: “make one phase per PR, and get owner review before each deploy.” Therefore this PR prepares the concrete source/payload without restarting or writing to staging/canary/production. `node scripts/prepare-community-safety-release.mjs <output-directory>` creates the exact four-file payload with original/proposed hashes; it does not deploy. A prepared payload is already stored locally under `tmp/community-safety-20261212/release/`.
+Owner authorized deployment on the next turn. The four-module Gemini-free release was deployed to `mb-community-staging-node` after verifying the audited base hashes and saving complete recovery copies. Proposed source was verified by full readback and syntax checks; staging health returned 200 and anonymous private routes returned 401. Production source and its container identity were unchanged by this safety release.
 
-After owner review, check the target is `mb-community-staging-node`, with mount `/srv/medbiomate-rebuild/staging/community-chat-20261210/backend`; compare all four current hashes to the base manifest, stop on any drift, capture complete recovery copies, upload/read back the four proposed files and check their syntax. Restart only that isolated staging container. Rebuild the staged Flutter bundle with the companion patch and check Join, privacy and masked synthetic messages. No real messages/joins or FCM delivery should be used for those checks. Keep the production source/container unchanged and verify that explicitly. If staging checks fail, restore all four verified originals and the prior Flutter bundle, restart staging and recheck. Canary/production remain separate reviews/deployments.
+Real deployed-module checks used an injected synthetic room and identities in the isolated staging DB/Redis, never a real community or candidate. Contact masking, manual-review persistence, slow mode, privacy projection and absence of AI work passed; all synthetic rows/counters were removed. A separate temporary canary worker using the isolated staging DB/Redis also passed these checks and was removed. The staged Flutter preview was rebuilt and deployed with served bundle hashes verified. Both previews and backend have retained rollback copies.
+
+The prepared payload and expected hashes remain in the release artifacts. Recovery for the four staging modules is `/srv/medbiomate-rebuild/staging/community-chat-20261210/recovery/community-safety-no-ai-20261212-155407`. Local deployment evidence is `tmp/community-safety-20261212/deployment/deploy-reviewed.log` and `tmp/walk-in-chat-20261212/staging-check.log` in the website workspace. The full migration was not rerun and the full enhanced community system was not deployed to production. The separately requested walk-in session-route fix has its own PR/deployment record.
 
 ## Open configuration
 
@@ -49,5 +51,5 @@ Gemini moderation was explicitly rejected by the owner after the original PR. It
 | Safety/backend | 14 real local integration checks; 11 unit checks | local/unit logs; safety integration test | Owner language list |
 | Privacy/Join | Server projection, cached reads, explicit consent, cross-device fixture | local integration + Flutter logs | Device/staging verification after reviewed deployment |
 | Flutter | 18 community tests; no analysis errors/warnings | Flutter/analyze logs; companion patch | 37 info notices; unrelated job-like failure not in this phase |
-| Release preparation | Three-module payload and exact patch/readback checks | staging base hashes, staging patch and payload | Owner review before staging deploy; no deployment performed |
+| Staging deployment | Four modules deployed with verified recovery/readback; health/auth and synthetic-room safety checks passed | staging base hashes, deployment log and staging checks | Full community V2 production rollout remains separate |
 | Production | No source/config/container writes | Local-only implementation scope | Later canary/production reviews and security phase |
